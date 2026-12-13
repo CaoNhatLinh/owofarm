@@ -97,6 +97,13 @@ class HuntbotTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.step()
         self.assertEqual(self.sent_commands()[-1], "oah 1250")
 
+    async def test_live_cash_format_with_underscores_after_the_amount(self):
+        self.bot.stats.balance = 2_460
+        await self.wait_for_huntbot_wallet()
+        await self.receive("<:cowoncy:123> **| Acc Uno**, you currently have **__2,460__ cowoncy!**")
+        await self.cog.step()
+        self.assertEqual(self.sent_commands(), ["oah", "ocash", "oah 1250"])
+
     async def test_accepted_manual_challenge_clears_notice_without_submitting_a_password(self):
         await self.wait_for_huntbot_wallet()
         await self.receive("Acc Uno, you currently have **__500 cowoncy!__**")

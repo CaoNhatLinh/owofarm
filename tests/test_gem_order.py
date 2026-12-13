@@ -52,12 +52,20 @@ class GemOrderTests(unittest.TestCase):
         )
         self.assertEqual((active, missing), ([], False))
 
-    def test_disabled_tiers_and_types_are_preserved(self):
+    def test_dashboard_limit_overrides_old_tier_switches_but_preserves_types(self):
         self.stock["fabled"].update({"057":3,"071":3})
         self.stock["legendary"].update({"056":2,"070":2})
         self.settings.tiers["fabled"] = False
         self.settings.gemsToUse["empoweredGem"] = False
-        self.assertEqual(self.choose("high_to_low"),["056"])
+        self.assertEqual(self.choose("high_to_low"),["057"])
+
+    def test_legacy_tier_switches_still_apply_without_dashboard_rarity_policy(self):
+        self.stock["fabled"].update({"057":3,"071":3})
+        self.stock["legendary"].update({"056":2,"070":2})
+        self.settings.tiers["fabled"] = False
+        self.settings.gemsToUse["empoweredGem"] = False
+        with patch("utils.bot_control.get_settings", return_value={"gemOrder":"high_to_low"}):
+            self.assertEqual(self.cog.find_gems_to_use(self.stock),["056"])
 
     def test_active_gem_type_is_not_replaced_or_inventory_mutated(self):
         self.stock["common"].update({"051":2,"065":2})

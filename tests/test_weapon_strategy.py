@@ -25,7 +25,7 @@ class StrategyTests(unittest.TestCase):
         stock = zoo_animals(
             "Player's zoo!\n<:rare:77> 🐕₁₀ 🐈⁰\n<a:hidden:78> <a:futurepet:80>³\nZoo Points: 50"
         )
-        self.assertEqual([(animal.key, animal.command) for animal in stock], [("dog", "dog"), ("80", "<a:futurepet:80>")])
+        self.assertEqual([(animal.key, animal.command) for animal in stock], [("dog", "dog"), ("80", "futurepet")])
         self.assertLess(stock[0].rank, stock[1].rank)
 
     def test_new_species_uses_an_explicit_catch_rank_or_remains_unranked(self):
@@ -40,7 +40,11 @@ class StrategyTests(unittest.TestCase):
         self.assertTrue(gear[1].favorite)
         self.assertIsNone(parse_gear(row("A1", 98) + "\n" + row("A1", 12)))
         self.assertIsNone(parse_gear(row("A1", 120)))
-        self.assertIsNone(parse_gear("`A1` <:common:123> **Bow** 99%"))
+        self.assertIsNone(parse_gear("`A1` <:common:123><:rare:456> **Bow** 19%"))
+
+    def test_weapon_rarity_can_differ_from_percentage_band(self):
+        text = "`A1` <:rare:123><:prstaff:456><:mlifesteal:789> **Staff of Purity** 60.7%"
+        self.assertEqual(parse_gear(text), [Gear("A1", "Staff of Purity", 60.7, rarity="rare")])
 
     def test_roles_beat_quality_and_do_not_reuse_weapon(self):
         slots = [TeamSlot(1, True, None), TeamSlot(2, True, None), TeamSlot(3, False, None)]
@@ -118,11 +122,31 @@ class NewRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog._request_response.await_args.args, ("equip", "weapon", "A1 1"))
         self.assertEqual(self.cog._request_response.await_count, 1)
 
+    async def test_equipment_reply_confirms_the_base_name_of_the_requested_weapon(self):
+        self.cog._request_response = AsyncMock(return_value=(
+            None, "🗡️ **Player**, 🐶 **Dog** is now wielding <:egaxe:123> **Glacial Axe**!",
+        ))
+        for name in ("Pristine Glacial Axe [1,250]", "Fine Glacial Axe", "Decent Glacial Axe [0]"):
+            with self.subTest(name=name):
+                self.cog._team_slots = EMPTY
+                self.assertTrue(await self.cog._equip_weapon(1, "A1", name))
+                self.assertEqual(self.cog._team_slots[0], TeamSlot(1, True, "A1"))
+
+    async def test_different_confirmed_weapon_invalidates_team_without_retrying(self):
+        self.cog._team_slots = EMPTY
+        self.cog._request_response = AsyncMock(return_value=(
+            None, "🗡️ **Player**, 🐶 **Bow** is now wielding <:elbow:123> **Longbow**!",
+        ))
+        self.assertFalse(await self.cog._equip_weapon(1, "A1", "Fine Bow [0]"))
+        self.assertIsNone(self.cog._team_slots)
+        self.cog._request_response.assert_awaited_once_with("equip", "weapon", "A1 1")
+
     async def test_sell_only_common_uncommon_after_confirmed_equip(self):
         equipped = [TeamSlot(1, True, "A1"), *EMPTY[1:]]
-        gear = [Gear("A1", "Bow", 100, True), Gear("B1", "Bow", 12),
-                Gear("C1", "Bow", 60), Gear("D1", "Bow", 30, favorite=True),
-                Gear("E1", "Unknown Rune", 12), Gear("F1", "Bow", 15, True)]
+        gear = [Gear("A1", "Bow", 100, True), Gear("B1", "Bow", 12, rarity="common"),
+                Gear("C1", "Bow", 32, rarity="rare"), Gear("D1", "Bow", 30, favorite=True, rarity="uncommon"),
+                Gear("E1", "Unknown Rune", 12, rarity="common"), Gear("F1", "Bow", 15, True, rarity="common"),
+                Gear("G1", "Bow", 15)]
         self.cog._full_inventory = AsyncMock(return_value=gear)
         self.cog._fetch_team = AsyncMock(return_value=equipped)
         self.cog._team_text = team_text("A1")
@@ -269,7 +293,7 @@ class ScopedTeamSetupTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.on_message(event)
         await self.cog.check_once()
         self.assertEqual(self.cog._request_response.await_args_list[2:], [
-            call("zoo", "zoo"), call("team_add", "team", f"add {pet} 1"), call("team", "team"),
+            call("zoo", "zoo"), call("team_add", "team", "add futurepet 1"), call("team", "team"),
         ])
         await self.cog.on_message(event)
         await self.cog.check_once()

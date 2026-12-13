@@ -5,7 +5,9 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from core.cogs.weapons import Weapons, _Pending
-from utils.weapon_equipment import TeamSlot, WeaponCandidate
+from core.components.message import get_message_obj
+from utils import bot_control
+from utils.weapon_equipment import TeamSlot, WeaponCandidate, extract_message_text
 
 
 PET_STATS = "Lvl 3 `[100/1081]`\nHP `506` WP `0`\nATT `103` MAG `103`\nPR `21%` MR `21%`"
@@ -66,8 +68,45 @@ def make_bot():
 
 class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.object(bot_control, "get_settings", return_value=dict(bot_control.DEFAULTS)))
         self.bot = make_bot()
         self.cog = Weapons(self.bot)
+
+    async def test_full_inventory_uses_raw_page_labels_for_sort_confirmation_and_next_page(self):
+        def inventory(page, sorted_by_rarity=False):
+            return get_message_obj({
+                "id": "200", "channel_id": "99", "author": {"id": "408"}, "flags": 32768,
+                "components": [{"type": 17, "components": [
+                    {"type": 10, "content": "## <@42>'s Weapons\n**Weapon Filters:** `None`"},
+                    {"type": 10, "content": f"`A{page}` <:common:111><:sword:222> **Bow** 12%"},
+                    {"type": 1, "components": [{
+                        "type": 3, "custom_id": "weapon_display_sort",
+                        "options": [{"value": "rarity", "default": sorted_by_rarity}],
+                    }]},
+                    {"type": 1, "components": [
+                        {"type": 2, "custom_id": "noop", "label": f"{page}/2", "disabled": True},
+                        {"type": 2, "custom_id": "paged_next", "disabled": page == 2},
+                    ]},
+                ]}],
+            })
+
+        original = inventory(1)
+        sorted_page = inventory(1, sorted_by_rarity=True)
+
+        async def select(values):
+            self.assertEqual(values, ["rarity"])
+            await self.cog.on_component_message(sorted_page)
+            return True
+
+        async def next_page():
+            await self.cog.on_component_message(inventory(2, sorted_by_rarity=True))
+
+        original.components[-1].select = select
+        sorted_page.buttons[-1].click = next_page
+        self.cog._request_response = AsyncMock(return_value=(original, extract_message_text(original)))
+
+        gear = await self.cog._full_inventory()
+        self.assertEqual([item.weapon_id for item in gear], ["A1", "A2"])
 
     async def test_inventory_sort_selects_rarity_and_waits_for_owned_edit(self):
         calls = []
@@ -193,6 +232,118 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_team_never_equips(self):
         self.cog._request_response = AsyncMock(return_value=(None, "Unknown team display"))
         self.assertIsNone(await self.cog._fetch_team())
+
+    async def test_unavailable_team_is_retried_at_next_team_check(self):
+        for setup_enabled in (False, True):
+            with self.subTest(team_setup_enabled=setup_enabled), patch.object(
+                bot_control, "get_settings", return_value={**bot_control.DEFAULTS, "teamSetupEnabled": setup_enabled},
+            ):
+                self.bot = make_bot()
+                self.cog = Weapons(self.bot)
+                self.cog._request_response = AsyncMock(side_effect=[None, (None, team_text("KEEP1"))])
+                self.cog._fetch_inventory = AsyncMock()
+                self.cog._setup_team = AsyncMock()
+
+                with patch("core.cogs.weapons.time.monotonic", return_value=100):
+                    await self.cog.check_once()
+                self.assertIsNone(self.cog._team_slots)
+                self.cog._request_response.assert_awaited_once_with("team", "team")
+                self.cog._setup_team.assert_not_awaited()
+
+                with patch("core.cogs.weapons.time.monotonic", return_value=399):
+                    await self.cog.check_once()
+                self.assertEqual(self.cog._request_response.await_count, 1)
+                self.cog._setup_team.assert_not_awaited()
+
+                with patch("core.cogs.weapons.time.monotonic", return_value=400):
+                    await self.cog.check_once()
+                self.assertEqual([entry.args for entry in self.cog._request_response.await_args_list],
+                                 [("team", "team"), ("team", "team")])
+                self.assertEqual(self.cog._team_slots[0].weapon_id, "KEEP1")
+                self.cog._fetch_inventory.assert_not_awaited()
+                self.assertEqual(self.cog._setup_team.await_count, int(setup_enabled))
+
+    async def test_manual_team_read_recovers_initial_timeout_before_scheduled_retry(self):
+        with patch.object(bot_control, "get_settings", return_value={**bot_control.DEFAULTS, "teamSetupEnabled": True}):
+            self.bot = make_bot()
+            self.cog = Weapons(self.bot)
+            self.cog._request_response = AsyncMock(return_value=None)
+            self.cog._setup_team = AsyncMock()
+            with patch("core.cogs.weapons.time.monotonic", return_value=100):
+                await self.cog.check_once()
+            self.assertIsNone(self.cog._team_slots)
+
+            await self.cog.on_message(message("owo team", author=42, message_id=500))
+            await self.cog.on_message(message(team_text("KEEP1"), message_id=501))
+            self.assertIsNotNone(self.cog._team_slots)
+            self.assertEqual(self.cog._team_slots[0].weapon_id, "KEEP1")
+
+            with patch("core.cogs.weapons.time.monotonic", return_value=101):
+                await self.cog.check_once()
+            self.cog._request_response.assert_awaited_once_with("team", "team")
+            self.cog._setup_team.assert_awaited_once()
+
+    async def test_manual_equipment_change_refreshes_invalidated_team(self):
+        self.cog._request_response = AsyncMock(side_effect=[
+            (None, team_text("KEEP1")), (None, team_text("MANUAL1")),
+        ])
+        self.cog._fetch_inventory = AsyncMock()
+        with patch("core.cogs.weapons.time.monotonic", return_value=100):
+            await self.cog.check_once()
+        await self.cog.on_message(message("owo weapon MANUAL1 1", author=42))
+        self.assertIsNone(self.cog._team_slots)
+
+        with patch("core.cogs.weapons.time.monotonic", return_value=400):
+            await self.cog.check_once()
+        self.assertEqual(self.cog._request_response.await_count, 2)
+        self.assertEqual(self.cog._team_slots[0].weapon_id, "MANUAL1")
+        self.cog._fetch_inventory.assert_not_awaited()
+
+    async def test_ambiguous_equipment_change_refreshes_team_before_another_mutation(self):
+        self.cog._request_response = AsyncMock(side_effect=[
+            (None, team_text()), None, (None, team_text("A1")),
+        ])
+        self.cog._fetch_inventory = AsyncMock(return_value=[WeaponCandidate("A1", "common", 12)])
+        with patch("core.cogs.weapons.time.monotonic", return_value=100):
+            await self.cog.check_once()
+        self.assertIsNone(self.cog._team_slots)
+
+        with patch("core.cogs.weapons.time.monotonic", return_value=400):
+            await self.cog.check_once()
+        self.assertEqual([entry.args for entry in self.cog._request_response.await_args_list],
+                         [("team", "team"), ("equip", "weapon", "A1 1"), ("team", "team")])
+        self.assertEqual(self.cog._team_slots[0].weapon_id, "A1")
+        self.cog._fetch_inventory.assert_awaited_once()
+
+    async def test_upstream_no_team_response_requires_owned_recent_owo_message(self):
+        text = "**🚫 | Player**, You do not have a team! Create one with `owo team add {animalName}`"
+        future = asyncio.get_running_loop().create_future()
+        self.cog._pending = _Pending("team", future, sent_id=100)
+        await self.cog.on_message(message(text.replace("Player", "Other")))
+        await self.cog.on_message(message(text, channel=98))
+        await self.cog.on_message(message(text, author=407))
+        await self.cog.on_message(message(text, message_id=99))
+        await self.cog.on_message(message(text, reference=NS(message_id=101)))
+        self.assertFalse(future.done())
+
+        good = message(text, reference=NS(message_id=100))
+        await self.cog.on_message(good)
+        self.assertTrue(future.done())
+        self.assertIs(future.result()[0], good)
+
+    async def test_upstream_no_team_response_can_bootstrap_first_owned_pet(self):
+        self.bot.settings_dict.autoWeapons.bootstrapFirstPet = True
+        self.cog._request_response = AsyncMock(side_effect=[
+            (None, "**🚫 | Player**, You do not have a team! Create one with `owo team add {animalName}`"),
+            (None, "Player's zoo! :cat2:⁰ :dog2:² :cow2:³"),
+            (None, "Player, added dog to team"),
+            (None, team_text()),
+        ])
+        slots = await self.cog._fetch_team()
+        self.assertEqual(slots, [TeamSlot(1, True, None), TeamSlot(2, False, None), TeamSlot(3, False, None)])
+        self.assertEqual([entry.args for entry in self.cog._request_response.await_args_list], [
+            ("team", "team"), ("zoo", "zoo"), ("team_add", "team", "add dog 1"), ("team", "team"),
+        ])
 
     async def test_unconfirmed_equip_stops_cycle_and_defers(self):
         self.cog._fetch_team = AsyncMock(side_effect=[

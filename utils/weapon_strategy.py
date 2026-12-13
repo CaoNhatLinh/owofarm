@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from utils.weapon_equipment import _ROW, _QUALITY, _RANK, _rarity_for_quality, _valid_id, _SLOT
+from utils.weapon_equipment import _ROW, _QUALITY, _RANK, _valid_id, _SLOT
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,7 @@ class Gear:
     quality: float
     equipped: bool = False
     favorite: bool = False
+    rarity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,8 +61,9 @@ def _animal_from_symbol(symbol, rank=None):
         return known
     custom = _CUSTOM_ANIMAL.fullmatch(symbol)
     if custom and custom[1] not in {*ANIMAL_RANKS, *_RANK_ALIASES, "blank", "question"}:
-        # For newer pets, keep the exact OwO emoji and only rank it from its zoo row.
-        return TeamAnimal(custom[2], symbol, rank or 0)
+        # New pets use the emoji ID for identity, but commands require the bare
+        # species name rather than Discord's colon-containing display markup.
+        return TeamAnimal(custom[2], custom[1], rank or 0)
     return None
 
 
@@ -163,13 +165,14 @@ def parse_gear(text):
         quality = float(qualities[0])
         if not 0 <= quality <= 100:
             return None
-        ranks = {r.lower().replace("mythic", "mythical") if r.lower() == "mythic" else r.lower()
-                 for r in _RANK.findall(body)}
-        if ranks and ranks != {_rarity_for_quality(quality)}:
+        ranks = {"mythical" if rank.lower() == "mythic" else rank.lower() for rank in _RANK.findall(body)}
+        if len(ranks) > 1:
             return None
         wid = wid.upper()
+        # OwO can report Rare at 60.7%. Quality ranks gear, the badge governs sales.
         gear = Gear(wid, name[1], quality, "➤" in body or bool(re.search(r"\b(equipped|wielding)\b", body, re.I)),
-                    bool(re.search(r"[⭐🌟★]|<a?:\w*(?:star|fav)\w*:\d+>|\bfavorit", body, re.I)))
+                    bool(re.search(r"[⭐🌟★]|<a?:\w*(?:star|fav)\w*:\d+>|\bfavorit", body, re.I)),
+                    rarity=next(iter(ranks), None))
         if wid in found and found[wid] != gear:
             return None
         found[wid] = gear

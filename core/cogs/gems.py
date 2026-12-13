@@ -188,7 +188,11 @@ class Gems(BaseCog):
         config = bot_control.settings_for(self.bot)
         tiers = gem_control.allowed_rarities(config)
         tier_order = reversed(tiers) if config["gemOrder"] == "high_to_low" else tiers
-        tier_order = tuple(tier for tier in tier_order if self.settings.tiers.get(tier, False))
+        # Dashboard rarity limits replace the legacy per-tier switches. Otherwise
+        # old defaults silently exclude Mythical/Legendary/Fabled even at "none".
+        if "gemSkipAtOrAbove" not in config:
+            tier_order = (tier for tier in tier_order if self.settings.tiers.get(tier, False))
+        tier_order = tuple(tier_order)
         enabled_types = self.enabled_gem_types()
         selected = []
         for kind, enabled in enabled_types.items():

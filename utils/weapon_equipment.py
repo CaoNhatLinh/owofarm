@@ -30,6 +30,15 @@ _SLOT = re.compile(
 _EMOJI = re.compile(r"<a?:([A-Za-z0-9_]+):\d+>")
 _STAT_NAMES = {"hp", "wp", "att", "str", "mag", "pr", "mr"}
 _PAGE_LABEL = re.compile(r"^\s*(\d+)\s*/\s*(\d+)\s*$", re.MULTILINE)
+_EMPTY_SLOT = re.compile(
+    r"^[ \t]*none[ \t]*\n[ \t]*\*`owo team add \{animal\} ([123])`\*[ \t]*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_EMPTY_TEAM_FOOTER = re.compile(
+    r"Current Streak:\s*\d+\s*\|\s*Highest Streak:\s*\d+"
+    r"(?:\s*\|\s*Page\s+\d+\s*/\s*\d+\s*⭐?)?",
+    re.IGNORECASE,
+)
 
 
 def _valid_id(value: str) -> bool:
@@ -119,6 +128,26 @@ def parse_team_slots(text: str) -> list[TeamSlot]:
     and contains no unknown equipment text. WP values never determine this.
     """
     matches = list(_SLOT.finditer(text))
+    if not matches:
+        # OwO renders completely empty pages with unnumbered field names. Only
+        # the complete, consecutive set of explicit add prompts proves positions.
+        empty = list(_EMPTY_SLOT.finditer(text))
+        if (len(empty) != 3 or {int(match[1]) for match in empty} != {1, 2, 3}
+                or any(text[previous.end():following.start()].strip()
+                       for previous, following in zip(empty, empty[1:]))):
+            return []
+        tail = text[empty[-1].end():].strip().splitlines()
+        if not tail or not _EMPTY_TEAM_FOOTER.fullmatch(tail[0]):
+            return []
+        footer_page = parse_inventory_page(tail[0])
+        if re.search(r"\bPage\b", tail[0], re.I) and footer_page is None:
+            return []
+        # Native v2 controls may contribute a page label after the embed footer.
+        # It must confirm the same page, never supply or contradict one.
+        if any(not _PAGE_LABEL.fullmatch(label) or footer_page is None
+               or parse_inventory_page(label) != footer_page for label in tail[1:]):
+            return []
+        return [TeamSlot(position, False, None) for position in (1, 2, 3)]
     slots: dict[int, TeamSlot] = {}
     blocked: set[int] = set()
     for index, match in enumerate(matches):
@@ -184,7 +213,7 @@ def extract_message_text(message) -> str:
     # traversal so a later proxy cannot reuse an id and be mistaken for a cycle.
     seen: dict[int, object] = {}
     text_keys = ("content", "text", "title", "description", "name", "value", "label")
-    child_keys = ("author", "fields", "footer", "embeds", "components", "children", "accessory")
+    child_keys = ("author", "fields", "footer", "embeds", "components", "children", "accessory", "buttons")
 
     def get_value(node, key):
         if isinstance(node, dict):
@@ -208,7 +237,16 @@ def extract_message_text(message) -> str:
             for value in node:
                 walk(value, depth + 1)
             return
+        navigation_label = (
+            get_value(node, "custom_id") in {"prev", "paged_prev"}
+            and get_value(node, "label") == "<"
+        ) or (
+            get_value(node, "custom_id") in {"next", "paged_next"}
+            and get_value(node, "label") == ">"
+        )
         for key in text_keys:
+            if key == "label" and navigation_label:
+                continue
             value = get_value(node, key)
             if isinstance(value, str):
                 walk(value, depth + 1)

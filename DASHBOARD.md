@@ -33,7 +33,7 @@ Chọn **Tài khoản đang xem** ở đầu trang trước khi chỉnh **Tự �
   nhất. Chỉ chat khi hàng đợi rảnh; vẫn giữ khoảng cách tin nhắn, slowmode,
   lịch nghỉ và CAPTCHA. Tắt công tắc sẽ hủy lần chat đang chờ gửi. Câu có thể
   trùng lệnh theo tiền tố hiện tại sẽ được bỏ qua.
-- **Đá săn**: chọn dùng cấp cao hoặc cấp thấp trước. **Không dùng từ cấp này trở lên** chặn cả cấp đã chọn và mọi cấp cao hơn. Ví dụ chọn Mythical thì giữ Mythical, Legendary và Fabled trong kho. Mức chặn áp dụng cho đá mới, kể cả lệnh đang chờ gửi.
+- **Đá săn**: chọn dùng cấp cao hoặc cấp thấp trước. **Không dùng từ cấp này trở lên** chặn cả cấp đã chọn và mọi cấp cao hơn. Ví dụ chọn Mythical thì giữ Mythical, Legendary và Fabled trong kho. **Không chặn cấp nào** cho phép tất cả các cấp, kể cả Legendary và Fabled; lựa chọn trên web thay thế các công tắc cấp đá trong cấu hình cũ. Giới hạn riêng của tài khoản vẫn ưu tiên hơn mặc định chung. Mức chặn áp dụng cho đá mới, kể cả lệnh đang chờ gửi. Cấp thấp trước chỉ chuyển sang cấp cao khi không còn đá cấp thấp phù hợp cho ô đang trống.
 - **ID kênh Discord** được lưu dưới dạng chuỗi để giữ chính xác ID dài.
   Kiểm tra quyền xem/gửi trước khi lưu nếu tài khoản đã đăng nhập. Với tài khoản ngoại tuyến, kênh được dùng khi kết nối lần sau.
   Bỏ trống để dùng kênh ban đầu trong cấu hình tài khoản.

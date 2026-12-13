@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import discord
 
+from core.components.message import get_message_obj
 from utils.weapon_equipment import (
     TeamSlot,
     WeaponCandidate,
@@ -79,6 +80,51 @@ class InventoryTests(unittest.TestCase):
 
 
 class TeamTests(unittest.TestCase):
+    def test_upstream_empty_team_fields_use_explicit_add_positions(self):
+        embed_data = {
+            "author": {"name": "Player's team"},
+            "description": "`owo team add {animal} {pos}` Add an animal to your team",
+            "fields": [
+                {"name": "none", "value": f"*`owo team add {{animal}} {position}`*", "inline": True}
+                for position in (1, 2, 3)
+            ],
+            "footer": {"text": "Current Streak: 0 | Highest Streak: 0 | Page 1/2 ⭐"},
+        }
+        for previous, following, page_label in [("prev", "next", None), ("paged_prev", "paged_next", "1/2")]:
+            controls = [{"type": 2, "custom_id": previous, "label": "<"}]
+            if page_label:
+                controls.append({"type": 2, "custom_id": "noop", "label": page_label})
+            controls.append({"type": 2, "custom_id": following, "label": ">"})
+            raw = {"content": "", "embeds": [embed_data],
+                   "components": [{"type": 1, "components": controls}]}
+            native = SimpleNamespace(content="", embeds=[discord.Embed.from_dict(embed_data)], components=[
+                SimpleNamespace(children=[SimpleNamespace(**button) for button in controls])
+            ])
+            for message in (raw, native):
+                with self.subTest(previous=previous, native=message is native):
+                    self.assertEqual(parse_team_slots(extract_message_text(message)), [
+                        TeamSlot(1, False, None), TeamSlot(2, False, None), TeamSlot(3, False, None),
+                    ])
+
+    def test_empty_team_prompts_must_be_complete_and_unambiguous(self):
+        rows = [f"none\n*`owo team add {{animal}} {position}`*" for position in (1, 2, 3)]
+        footer = "Current Streak: 0 | Highest Streak: 0 | Page 1/2"
+        for text in [
+            "\n".join(rows),  # Bare help prompts cannot prove an empty team.
+            "\n".join(rows[:2] + [footer]),
+            "\n".join([rows[0], rows[0], rows[2], footer]),
+            "\n".join(rows + [rows[0], footer]),
+            "\n".join([rows[0], "Unknown equipment", rows[1], rows[2], footer]),
+            "\n".join(rows + ["Unknown equipment", footer]),
+            "\n".join(rows + [footer.replace("Page 1/2", "Page 0/2")]),
+            "\n".join(rows + [footer, "2/2"]),
+            "\n".join(rows + [footer, "0/2"]),
+            "\n".join(rows + [footer, "1/2", "Unknown button"]),
+            "\n".join(rows + ["Current Streak: 0 | Highest Streak: 0", "1/2"]),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(parse_team_slots(text), [])
+
     def test_numbered_source_fields(self):
         text = "Player's Team\n[1] 🐶 **Dog**\n" + PET_STATS
         text += "`ABC123` <:common:111><:sword:222> 12%\n[2] none\n"
@@ -121,6 +167,61 @@ class TeamTests(unittest.TestCase):
 
 
 class PageAndTextTests(unittest.TestCase):
+    def test_raw_wrapped_inventory_retains_page_when_buttons_are_separated(self):
+        for page in ("1/1", "1/2", "2/2"):
+            with self.subTest(page=page):
+                wrapped = get_message_obj({
+                    "id": "200", "channel_id": "99", "author": {"id": "408"}, "flags": 32768,
+                    "components": [{"type": 17, "components": [
+                        {"type": 10, "content": f"## <@42>'s Weapons\n{weapon_row()}"},
+                        {"type": 1, "components": [
+                            {"type": 2, "custom_id": "paged_prev", "label": "<"},
+                            {"type": 2, "custom_id": "noop", "label": page, "disabled": True},
+                            {"type": 2, "custom_id": "paged_next", "label": ">"},
+                        ]},
+                    ]}],
+                })
+                text = extract_message_text(wrapped)
+                self.assertEqual(parse_inventory_page(text), tuple(map(int, page.split("/"))))
+                self.assertNotIn("<", text.splitlines()[2:])
+                self.assertNotIn(">", text.splitlines()[2:])
+
+    def test_upstream_navigation_labels_do_not_hide_final_populated_slot(self):
+        embed_data = {
+            "author": {"name": "Player's team"},
+            "fields": [
+                {"name": f"[{position}] Dog", "value": PET_STATS, "inline": True}
+                for position in (1, 2, 3)
+            ],
+            "footer": {"text": "Current Streak: 0 | Highest Streak: 0 | Page 1/2 ⭐"},
+        }
+        controls = [{"type": 2, "custom_id": "prev", "label": "<"},
+                    {"type": 2, "custom_id": "next", "label": ">"}]
+        raw = {"content": "", "embeds": [embed_data],
+               "components": [{"type": 1, "components": controls}]}
+        native = SimpleNamespace(content="", embeds=[discord.Embed.from_dict(embed_data)], components=[
+            SimpleNamespace(children=[SimpleNamespace(**button) for button in controls])
+        ])
+        for message in (raw, native):
+            with self.subTest(native=message is native):
+                self.assertEqual(parse_team_slots(extract_message_text(message)), [
+                    TeamSlot(1, True, None), TeamSlot(2, True, None), TeamSlot(3, True, None),
+                ])
+
+    def test_unknown_control_labels_and_content_are_preserved(self):
+        for button in [
+            {"custom_id": "unrecognized", "label": "<"},
+            {"custom_id": "prev", "label": "Unknown equipment"},
+            {"custom_id": "next", "label": ">", "content": "Unknown equipment"},
+        ]:
+            for control in (button, SimpleNamespace(**button)):
+                with self.subTest(button=button, native=control is not button):
+                    text = extract_message_text(SimpleNamespace(components=[control]))
+                    expected = "<" if button["custom_id"] == "unrecognized" else "Unknown equipment"
+                    self.assertIn(expected, text)
+                    team = "[3] Dog\n" + PET_STATS + "Current Streak: 0 | Highest Streak: 0\n" + text
+                    self.assertEqual(parse_team_slots(team), [])
+
     def test_page_bounds_and_ambiguity(self):
         self.assertEqual(parse_inventory_page("Page 1/2 | Sorting by id"), (1, 2))
         self.assertEqual(parse_inventory_page("PAGE 2 / 20"), (2, 20))

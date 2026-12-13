@@ -17,6 +17,7 @@ from time import monotonic, time
 from discord.ext import commands, tasks
 
 from core.cogs._BASE import BaseCog
+from core.cogs.sell import CASH_BALANCE, normalize_economy_content
 from utils import bot_control
 from utils.config_models.settings import HUNTBOT_TRAITS
 from utils.huntbot.hbCalc import allocate_essence
@@ -338,7 +339,7 @@ class Huntbot(BaseCog):
                 self.action_at = monotonic() + self.settings.upgrader.get_cd()
                 return
 
-            cash = re.search(r"you currently have[^\d]*([\d,]+)\s+cowoncy", content)
+            cash = CASH_BALANCE.search(normalize_economy_content(message.content))
             if cash:
                 self.balance = _amount(cash[1])
                 self.balance_at = monotonic()

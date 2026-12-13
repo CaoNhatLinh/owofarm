@@ -9,6 +9,14 @@ Cấu hình nằm trong `config/settings.json`, mục `autoWeapons`.
   kết hợp chất lượng và WP. Vũ khí được dùng một lần trong tổ hợp; có thể đổi đồ đang đeo.
   Đây là quy tắc ước lượng theo vai trò, chưa mô phỏng trận đấu, đối thủ hoặc từng passive.
 - Xem xét trang bị mỗi giờ (`inventoryCheckInterval: 3600`); kiểm tra team mỗi 300 giây.
+- Lần đọc team đầu tiên bị timeout sẽ được thử lại ở lượt kiểm tra tiếp theo.
+  Phản hồi chưa có team với `{animal}` hoặc `{animalName}` và trang team
+  trống của OwO đều được nhận diện; không suy đoán trang bị từ phản hồi không rõ.
+- Phản hồi zoo có emoji cây trang trí và tên tài khoản được escape Markdown
+  vẫn được đối chiếu với đúng tài khoản trước khi đọc danh sách thú.
+- Lệnh thêm hoặc thay thú luôn dùng tên thuần, ví dụ `team add petname 1`,
+  kể cả thú mới chưa có trong danh mục. Mã emoji chỉ phục vụ đọc phản hồi và
+  nhận diện loài; đối số tên thú gửi đi không chứa dấu `:`.
 - `sellSurplus: true`: sau khi xác nhận trang bị, chỉ bán Common/Uncommon dư bằng ID riêng.
   Giữ toàn bộ Rare trở lên, đồ yêu thích, đồ đang trang bị ở team khác và đồ chưa nhận diện.
   Không dùng `sell all` hay bán theo nhóm độ hiếm.

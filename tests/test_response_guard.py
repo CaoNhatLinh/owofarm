@@ -270,7 +270,8 @@ class SenderTests(unittest.IsolatedAsyncioTestCase):
         fake = NS(_outgoing_lock=asyncio.Lock(), response_guard=NS(ready=True), alias={},
                   settings_dict=NS(prefix="o", commands=NS(hunt=NS(cooldown=[15, 17]), battle=NS(cooldown=[15, 17]))),
                   _wait_for_send_slot=AsyncMock(return_value=True), _send_unlocked=AsyncMock(return_value=NS(id=200)))
-        with patch("utils.farm_control.monotonic", side_effect=lambda: now[0]):
+        with patch("utils.farm_control.monotonic", side_effect=lambda: now[0]), \
+                patch.object(bot_control, "get_settings", return_value=dict(bot_control.DEFAULTS)):
             self.assertTrue(await self.Client.send(fake, "oh"))
             now[0] += 5
             self.assertFalse(await self.Client.send(fake, "ohunt"))

@@ -31,9 +31,18 @@ from utils.weapon_strategy import (
     weapon_role,
     zoo_animals,
 )
-_NO_TEAM = "create one with `owo team add {animal}`"
+_NO_TEAM = re.compile(r"\bcreate\s+one\s+with\s+`owo\s+team\s+add\s+\{animal(?:name)?\}`", re.I)
 _NO_WEAPONS = re.compile(r"you do not have any weapons(?:\s*,\s*or the page is out of bounds)?[.!]?\s*$|no weapons found[.!]?", re.I)
 _HUNT_MARKER = re.compile(r"\bspent\s+5\b|\bhunt is empowered by\b", re.I)
+_EQUIP_CONFIRMATION = re.compile(r"\b(?:is now wielding|successfully equipped)\b([^\n]*)", re.I)
+_EQUIPPED_NAME = re.compile(r"^\s*(?:<a?:[a-z0-9_]+:\d+>\s*)*(?:\*\*([^*]+)\*\*|([^!.]+))", re.I)
+_WEAPON_WEAR = re.compile(r"^(?:pristine|fine|decent)\s+", re.I)
+_WEAPON_TRACKER = re.compile(r"\s+\[\d+(?:,\d{3})*\]$")
+
+
+def _base_weapon_name(name):
+    # The inventory shows wear and tracker kills, but the equip reply uses the base name.
+    return _WEAPON_TRACKER.sub("", _WEAPON_WEAR.sub("", name.strip())).casefold()
 
 
 @dataclass
@@ -57,6 +66,8 @@ class Weapons(BaseCog):
         self._team_text = ""
         self._team_slots = None
         self._team_requested = False
+        self._team_read_unavailable = False
+        self._retry_team_read = False
         self._team_refresh_requested = False
         self._team_members = {}
         self._manual_team_read_id = None
@@ -140,12 +151,18 @@ class Weapons(BaseCog):
         async with self._cycle_lock:
             if self.setup_enabled and self._unranked_catches:
                 await self._rank_new_catches()
-            if not self._team_requested or (self._team_slots is None and self._team_refresh_requested):
+            # Legacy equipment changes invalidate the cached roster. Team setup
+            # still waits for explicit confirmation after an ambiguous mutation.
+            if not self._team_requested or (self._team_slots is None and (
+                self._retry_team_read or self._team_refresh_requested
+                or (not self.setup_enabled and not self._legacy_waiting_pet)
+            )):
                 self._team_requested = True
                 self._team_refresh_requested = False
                 if self.setup_enabled:
                     self.setup_status("checking_team")
                 self._team_slots = await self._fetch_team(allow_bootstrap=not self.setup_enabled)
+                self._retry_team_read = self._team_read_unavailable
                 self._team_members = team_animals(self._team_text) if self._team_slots else {}
             slots = self._team_slots
             if slots is None:
@@ -274,7 +291,10 @@ class Weapons(BaseCog):
         if self._team_slots is not team_before:
             return False
         text = response[1].casefold() if response else ""
-        if not re.search(r"\bis now wielding\b|\bsuccessfully equipped\b", text) or (name and name.casefold() not in text):
+        confirmation = _EQUIP_CONFIRMATION.search(text)
+        reported = _EQUIPPED_NAME.match(confirmation[1]) if confirmation and name else None
+        if not confirmation or (name and (not reported
+                or _base_weapon_name(reported[1] or reported[2]) != _base_weapon_name(name))):
             if not any(failure in text for failure in ("cannot change your weapon", "could not find", "invalid arguments")):
                 self._team_slots = None  # Ambiguous outcome; avoid a blind second change.
             return False
@@ -286,12 +306,14 @@ class Weapons(BaseCog):
         return True
 
     async def _fetch_team(self, *, allow_bootstrap=True):
+        self._team_read_unavailable = False
         response = await self._request_response("team", "team")
+        self._team_read_unavailable = response is None
         if response is None:
             return None
         self._team_text = response[1]
         slots = parse_team_slots(response[1])
-        no_team = _NO_TEAM in response[1].casefold()
+        no_team = bool(_NO_TEAM.search(response[1]))
         if (no_team or (len(slots) == 3 and not any(s.has_pet for s in slots))) and allow_bootstrap and getattr(self.settings, "bootstrapFirstPet", False):
             if self._bootstrap_attempted:
                 return None
@@ -311,7 +333,7 @@ class Weapons(BaseCog):
                     if any(s.has_pet for s in slots):
                         await self.bot.log(f"Auto weapons: created team with first zoo pet ({pet}).", "#74c8d1")
                         return slots
-                    if "create one with `owo team add {animal}`" in confirmed[1].casefold():
+                    if _NO_TEAM.search(confirmed[1]):
                         self._bootstrap_attempted = False
             # No blind repeated add commands after a timeout. Recheck next cycle.
             return None
@@ -393,7 +415,8 @@ class Weapons(BaseCog):
         if gear is None or self._team_slots is not slots:
             return True
         for item in gear:
-            if item.weapon_id in keep or item.equipped or item.favorite or weapon_role(item) is None or item.quality > 40:
+            if (item.weapon_id in keep or item.equipped or item.favorite or weapon_role(item) is None
+                    or item.rarity not in {"common", "uncommon"} or item.quality > 40):
                 continue
             latest_inventory = await self._full_inventory()
             if latest_inventory is None or self._team_slots is not slots:
@@ -668,9 +691,14 @@ class Weapons(BaseCog):
             pass
         plain = re.sub(r"[*~`]", "", text).casefold()
         header = re.sub(r"<a?:\w+:\d+>", "", plain).lstrip()
+        if pending.kind == "zoo":
+            # OwO wraps its standard zoo owner header in these greenery emojis.
+            # Remove only that known prefix, preserving the actual owner's name.
+            header = re.sub(r"^🌿\s+🌱\s+🌳\s*", "", header)
         owner = re.match(r"(?:[^\n]*?\|\s*)?([^\n]+?)(?:['’]s\s+(?:team|zoo|weapons)\b|,\s+you\b|\s+(?:sold|sacrificed)\b)", header)
         if owner:
-            return any(owner[1].strip() == name.casefold() for name in names if name)
+            owner_name = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|>~])", r"\1", owner[1].strip())
+            return any(owner_name == name.casefold() for name in names if name)
         return any(
             re.search(r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", plain)
             for name in names if name
@@ -700,7 +728,7 @@ class Weapons(BaseCog):
         if not self._owned_response(message, text, pending):
             return
         if pending.kind == "team":
-            if not parse_team_slots(text) and "create one with `owo team add {animal}`" not in text.casefold():
+            if not parse_team_slots(text) and not _NO_TEAM.search(text):
                 return
         elif pending.kind == "zoo":
             if "zoo!" not in text.casefold():
@@ -772,6 +800,7 @@ class Weapons(BaseCog):
         slots = parse_team_slots(text)
         if len(slots) == 3 and self._owned_response(message, text, _Pending("team", None, sent_id=self._manual_team_read_id)):
             self._manual_team_read_id = None
+            self._retry_team_read = False
             self._team_slots = slots
             self._team_text = text
             self._team_members = team_animals(text)
